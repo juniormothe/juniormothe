@@ -1,0 +1,12 @@
+Etapas que exigem intervenção manual
+1 - Autenticação do Context7: o OAuth pode solicitar login no primeiro uso.
+2 - Instalação do RTK: se rtk não estiver no PATH, instale-o manualmente e execute o script novamente com -ConfigureRtk.
+3 - Permissões do Windows: Git, Node.js/NPX e o Codex podem exigir instalação ou autorização manual.
+4 - Execução do PowerShell: em ambientes restritivos, pode ser necessário permitir scripts para o usuário atual:
+
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+
+6 - Revisão de conflitos: se já existir um AGENTS.md com conteúdo diferente, o script preservará o arquivo e adicionará o bloco global ao final.
+7 - Reinício do Codex/VS Code: recomendado após alterar config.toml, hooks.json ou Skills.
+8 - Revisão de segurança: os repositórios GitHub usados para instalar Skills devem ser revisados antes da execução em ambiente corporativo.
+Observação: a estrutura foi baseada nas configurações lidas nesta máquina. A validação incluída verifica presença de arquivos e comandos; ela não autentica o Context7 nem garante que todos os MCPs iniciaram corretamente.
