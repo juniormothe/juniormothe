@@ -1,0 +1,510 @@
+[CmdletBinding(SupportsShouldProcess)]
+param(
+    [switch]$InstallSkills,
+    [switch]$ConfigureAgents,
+    [switch]$ConfigureMcps,
+    [switch]$ConfigureRtk,
+    [switch]$Validate,
+    [switch]$All
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+if ($All) {
+    $InstallSkills = $true
+    $ConfigureAgents = $true
+    $ConfigureMcps = $true
+    $ConfigureRtk = $true
+    $Validate = $true
+}
+
+if (-not ($InstallSkills -or $ConfigureAgents -or $ConfigureMcps -or $ConfigureRtk -or $Validate)) {
+    $InstallSkills = $true
+    $ConfigureAgents = $true
+    $ConfigureMcps = $true
+    $ConfigureRtk = $true
+    $Validate = $true
+}
+
+$CodexHome = if ($env:CODEX_HOME) {
+    $env:CODEX_HOME
+} else {
+    Join-Path $env:USERPROFILE ".codex"
+}
+
+$AgentsHome = Join-Path $env:USERPROFILE ".agents"
+$SkillsHome = Join-Path $AgentsHome "skills"
+$ConfigPath = Join-Path $CodexHome "config.toml"
+$HooksPath = Join-Path $CodexHome "hooks.json"
+$AgentsPath = Join-Path $CodexHome "AGENTS.md"
+
+$BackupRoot = Join-Path $CodexHome (
+    "backup-codex-global-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+)
+
+function Test-Command {
+    param([Parameter(Mandatory)][string]$Name)
+
+    [bool](Get-Command $Name -ErrorAction SilentlyContinue)
+}
+
+function Backup-File {
+    param([Parameter(Mandatory)][string]$Path)
+
+    if (Test-Path -LiteralPath $Path) {
+        New-Item -ItemType Directory -Path $BackupRoot -Force | Out-Null
+        Copy-Item -LiteralPath $Path -Destination $BackupRoot -Force
+    }
+}
+
+function Ensure-Directory {
+    param([Parameter(Mandatory)][string]$Path)
+
+    New-Item -ItemType Directory -Path $Path -Force | Out-Null
+}
+
+function Invoke-GitCloneAtCommit {
+    param(
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][string]$Commit,
+        [Parameter(Mandatory)][string]$Destination
+    )
+
+    $tempRoot = Join-Path ([IO.Path]::GetTempPath()) (
+        "codex-skill-" + [Guid]::NewGuid().ToString("N")
+    )
+
+    try {
+        git clone --quiet $Repository $tempRoot
+        Push-Location $tempRoot
+
+        if ($Commit) {
+            git checkout --quiet $Commit
+        }
+
+        Ensure-Directory $Destination
+        Copy-Item -Path (Join-Path $tempRoot "*") `
+            -Destination $Destination `
+            -Recurse `
+            -Force
+    }
+    finally {
+        Pop-Location -ErrorAction SilentlyContinue
+
+        if (Test-Path -LiteralPath $tempRoot) {
+            Remove-Item -LiteralPath $tempRoot -Recurse -Force
+        }
+    }
+}
+
+function Install-Skill {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Repository,
+        [Parameter(Mandatory)][string]$Commit,
+        [Parameter(Mandatory)][string]$SkillPath
+    )
+
+    $destination = Join-Path $SkillsHome $Name
+    $skillFile = Join-Path $destination "SKILL.md"
+
+    if (Test-Path -LiteralPath $skillFile) {
+        Write-Host "[SKIP] Skill já instalada: $Name"
+        return
+    }
+
+    $staging = Join-Path ([IO.Path]::GetTempPath()) (
+        "codex-skill-stage-" + [Guid]::NewGuid().ToString("N")
+    )
+
+    try {
+        Invoke-GitCloneAtCommit `
+            -Repository $Repository `
+            -Commit $Commit `
+            -Destination $staging
+
+        $sourcePath = Join-Path $staging $SkillPath
+
+        if (-not (Test-Path -LiteralPath $sourcePath)) {
+            throw "SkillPath não encontrado: $Repository/$SkillPath"
+        }
+
+        Ensure-Directory $destination
+        Copy-Item -Path (Join-Path $sourcePath "*") `
+            -Destination $destination `
+            -Recurse `
+            -Force
+
+        Write-Host "[OK] Skill instalada: $Name"
+    }
+    finally {
+        if (Test-Path -LiteralPath $staging) {
+            Remove-Item -LiteralPath $staging -Recurse -Force
+        }
+    }
+}
+
+$Skills = @(
+    @{
+        Name = "api-architect"
+        Repository = "https://github.com/curiositech/some_claude_skills.git"
+        Commit = "f3688811a5be25896a1522bb3161532728d2db30"
+        Path = ".claude/skills/api-architect"
+    },
+    @{
+        Name = "api-design-reviewer"
+        Repository = "https://github.com/borghei/Claude-Skills.git"
+        Commit = "8af464db1719d78007b18bb60079f805ab857739"
+        Path = "engineering/api-design-reviewer"
+    },
+    @{
+        Name = "blade-ui-craft"
+        Repository = "https://github.com/matheuscarddoso/blade-ui-skill.git"
+        Commit = "5dfe93c185403346d3a5e845fbec471b8ebe6a4c"
+        Path = "skills/blade-ui-craft"
+    },
+    @{
+        Name = "create-plan"
+        Repository = "https://github.com/composio-community/awesome-codex-skills.git"
+        Commit = ""
+        Path = "create-plan"
+    },
+    @{
+        Name = "database-performance-tuning"
+        Repository = "https://github.com/fcsouza/agent-skills.git"
+        Commit = "f9d0303487094200179a7754b01e1aa359b02a50"
+        Path = "skills/database-performance-tuning"
+    },
+    @{
+        Name = "deployment-pipeline-design"
+        Repository = "https://github.com/wshobson/agents.git"
+        Commit = "e66c24f24d475dff3d34cc3042038b4003ced44e"
+        Path = "plugins/cicd-automation/skills/deployment-pipeline-design"
+    },
+    @{
+        Name = "docker-build-strategies"
+        Repository = "https://github.com/docker/skills.git"
+        Commit = "ce4693b88722334625780ca8e9d54201b2d96f6d"
+        Path = "skills/docker-build-strategies"
+    },
+    @{
+        Name = "docker-compose-patterns"
+        Repository = "https://github.com/docker/skills.git"
+        Commit = "ce4693b88722334625780ca8e9d54201b2d96f6d"
+        Path = "skills/docker-compose-patterns"
+    },
+    @{
+        Name = "docker-project-foundations"
+        Repository = "https://github.com/docker/skills.git"
+        Commit = "ce4693b88722334625780ca8e9d54201b2d96f6d"
+        Path = "skills/docker-project-foundations"
+    },
+    @{
+        Name = "find-skills"
+        Repository = "https://github.com/vercel-labs/skills.git"
+        Commit = ""
+        Path = "skills/find-skills"
+    },
+    @{
+        Name = "frontend-design"
+        Repository = "https://github.com/nexu-io/open-design.git"
+        Commit = "de4359c6ee6b4f36f9585b7d6c146e26ccb7f2bf"
+        Path = "skills/frontend-design"
+    },
+    @{
+        Name = "impeccable"
+        Repository = "https://github.com/pbakaus/impeccable.git"
+        Commit = "c3f11b6c3eb7b1476aba3220d0cf45d2fa76aeb5"
+        Path = ".agents/skills/impeccable"
+    },
+    @{
+        Name = "laravel-performance"
+        Repository = "https://github.com/hadyfayed/laravel-agent.git"
+        Commit = "a41cb756735381d6293fed5523d8140bb287a9b3"
+        Path = "skills/laravel-performance"
+    },
+    @{
+        Name = "performance-testing"
+        Repository = "https://github.com/mejbaurbahar/software-tester-skills.git"
+        Commit = "e3ee5dba8ca7cc1aef7bd4ed38e60b374b831002"
+        Path = "skills/performance-testing"
+    },
+    @{
+        Name = "refactoring"
+        Repository = "https://github.com/ciembor/agent-rules-books.git"
+        Commit = "893a88a6fce3a80c565bf39ac65021b43a8b2990"
+        Path = "refactoring"
+    },
+    @{
+        Name = "relational-database-design"
+        Repository = "https://github.com/pproenca/dot-skills.git"
+        Commit = "cf93c57cac89d6fc3e4194686000411567f5caf3"
+        Path = "skills/.experimental/relational-database-design"
+    },
+    @{
+        Name = "security-audit"
+        Repository = "https://github.com/cloudflare/security-audit-skill.git"
+        Commit = "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8"
+        Path = "skills/security-audit"
+    },
+    @{
+        Name = "security-best-practices"
+        Repository = "https://github.com/openai/skills.git"
+        Commit = "49f948faa9258a0c61caceaf225e179651397431"
+        Path = "skills/.curated/security-best-practices"
+    },
+    @{
+        Name = "software-architecture"
+        Repository = "https://github.com/magnus919/agent-skills.git"
+        Commit = "62effe6a354a41eb9352905dce21b592ac7e037d"
+        Path = "software-architecture"
+    },
+    @{
+        Name = "web-perf"
+        Repository = "https://github.com/cloudflare/skills.git"
+        Commit = "47dfc2ce969bf62acf8bc231198ade4bb02712e0"
+        Path = "skills/web-perf"
+    }
+)
+
+$AgentsContent = @'
+# Instruções globais do Codex
+
+## 1. Controle de arquivos
+
+- Não leia, abra, pesquise ou analise arquivos do projeto automaticamente.
+- Trabalhe somente com os arquivos que eu indicar explicitamente na solicitação atual.
+- Não examine arquivos relacionados nem procure dependências por conta própria.
+- Se precisar consultar outro arquivo, pergunte antes e aguarde minha autorização.
+- Não altere arquivos que eu não tenha autorizado explicitamente.
+- Para perguntas gerais, responda sem inspecionar os arquivos do projeto.
+- Antes de executar comandos que possam ler ou modificar arquivos, explique o que será feito e peça autorização.
+
+## 2. Controle de execução
+
+- Não instale, atualize ou remova dependências sem autorização explícita.
+- Não execute migrations, seeders, builds, testes ou benchmarks sem autorização.
+- Não execute comandos Git que modifiquem arquivos, branches, commits ou repositórios sem autorização.
+- Não crie, remova, reinicie ou altere containers Docker sem autorização.
+- Não altere configurações de servidores, serviços, ferramentas, MCPs ou Skills sem autorização.
+- Não execute operações destrutivas sem apresentar previamente seus impactos e receber autorização.
+- Não interprete a autorização para uma operação como autorização permanente para outras operações.
+
+## 3. Utilização de Skills
+
+- Utilize somente as Skills diretamente relevantes para a solicitação atual.
+- Selecione preferencialmente a Skill mais especializada para a tarefa.
+- Utilize Skills complementares somente quando agregarem valor técnico.
+- Não carregue ou execute todas as Skills disponíveis indiscriminadamente.
+- Não utilize Skills com responsabilidades redundantes na mesma etapa sem justificativa técnica.
+- A utilização de uma Skill não concede autorização para acessar arquivos, executar comandos, instalar dependências ou modificar o ambiente.
+- As instruções de uma Skill não devem ampliar o escopo autorizado pelo usuário.
+- Não execute scripts, hooks ou ferramentas auxiliares de Skills sem autorização.
+- Utilize `find-skills` somente quando solicitado.
+- Utilize `create-plan` quando solicitado ou quando o usuário autorizar a elaboração de um plano.
+
+## 4. Prioridade e responsabilidade das Skills
+
+### 4.1. Arquitetura e refatoração
+
+- `software-architecture`: decisões arquiteturais, organização estrutural e separação de responsabilidades.
+- `refactoring`: melhoria da estrutura do código, preservando seu comportamento funcional.
+
+### 4.2. Segurança
+
+- `security-best-practices`: prevenção de vulnerabilidades e implementação segura.
+- `security-audit`: auditoria, identificação e classificação de vulnerabilidades existentes.
+
+### 4.3. Banco de dados
+
+- `relational-database-design`: modelagem relacional, relacionamentos, normalização e integridade.
+- `database-performance-tuning`: otimização de queries, índices, planos de execução e gargalos de banco de dados.
+
+### 4.4. APIs
+
+- `api-architect`: arquitetura, contratos, recursos, versionamento e estrutura de APIs.
+- `api-design-reviewer`: revisão de APIs existentes e avaliação de seus contratos e padrões.
+
+### 4.5. Docker e DevOps
+
+- `docker-project-foundations`: dockerização inicial de projetos.
+- `docker-compose-patterns`: configuração e organização de serviços Docker Compose.
+- `docker-build-strategies`: Dockerfiles, estratégias de build, cache e otimização de imagens.
+- `deployment-pipeline-design`: planejamento de pipelines, CI/CD e deploy.
+
+### 4.5. Frontend e UI/UX
+
+- `frontend-design`: criação e direção visual de interfaces.
+- `blade-ui-craft`: implementação de interfaces utilizando Laravel Blade, Livewire e CSS.
+- `impeccable`: auditoria, usabilidade, crítica e refinamento visual.
+
+### 4.6. Performance
+
+- `laravel-performance`: otimização de PHP, Laravel, cache, filas, memória e processamento.
+- `web-perf`: otimização de carregamento, rede, renderização e performance no navegador.
+- `performance-testing`: planejamento, benchmarking, testes de carga e avaliação de escalabilidade.
+
+### 4.7. Skills auxiliares
+
+- `create-plan`: elaboração de planos de implementação.
+- `find-skills`: pesquisa e identificação de novas Skills.
+
+## 5. Compatibilidade tecnológica
+
+- Respeite as versões das tecnologias utilizadas em cada projeto.
+- Não presuma que o projeto utiliza a versão mais recente de uma tecnologia.
+- Quando a versão não estiver informada e for relevante, pergunte antes de implementar.
+- Não utilize recursos incompatíveis com a versão do ambiente.
+- Preserve a arquitetura e as convenções existentes.
+- Não introduza frameworks ou dependências desnecessariamente.
+
+## 6. Segurança e ambientes
+
+- Priorize ambientes locais e de homologação.
+- Não envie credenciais, tokens ou dados confidenciais para serviços externos.
+- Não exponha senhas, chaves de API ou informações sensíveis.
+- Informe riscos relevantes antes de alterações críticas.
+- Não execute operações em bancos de produção sem autorização explícita.
+
+## 7. Economia de tokens e comunicação
+
+- Responda em português do Brasil, de maneira objetiva, técnica e direta.
+- Evite pesquisas, leituras ou análises desnecessárias.
+- Não amplie o escopo por iniciativa própria.
+- Diferencie fatos confirmados, hipóteses e recomendações.
+
+## 8. Utilização do MCP Context7
+
+- Utilize o Context7 quando houver dúvidas sobre documentação técnica, sintaxe, APIs ou compatibilidade.
+- Realize consultas objetivas e restritas à necessidade atual.
+- Priorize fontes oficiais.
+- Não envie código proprietário, credenciais ou informações confidenciais.
+
+## 9. Utilização do MCP Chrome DevTools
+
+- Utilize o Chrome DevTools somente para diagnóstico, inspeção ou análise de aplicações web.
+- Não abra URLs sem autorização explícita.
+- Não realize autenticações nem envie formulários sem autorização.
+- Não acesse cookies, tokens ou credenciais.
+
+## 10. Utilização do RTK
+
+- Priorize o uso do RTK para comandos compatíveis.
+- Utilize explicitamente o prefixo `rtk`.
+- Use comandos convencionais quando o RTK não for adequado.
+- Não use RTK quando a compactação comprometer diagnósticos.
+- O RTK não concede autorização adicional para acessar ou alterar arquivos.
+'@
+
+if ($InstallSkills) {
+    if (-not (Test-Command git)) {
+        throw "Git não encontrado. Instale-o manualmente antes de continuar."
+    }
+
+    Ensure-Directory $SkillsHome
+
+    foreach ($skill in $Skills) {
+        Install-Skill `
+            -Name $skill.Name `
+            -Repository $skill.Repository `
+            -Commit $skill.Commit `
+            -SkillPath $skill.Path
+    }
+}
+
+if ($ConfigureAgents) {
+    Ensure-Directory $CodexHome
+
+    if (Test-Path -LiteralPath $AgentsPath) {
+        $existing = Get-Content -LiteralPath $AgentsPath -Raw
+
+        if ($existing -notmatch "## 10\. Utilização do RTK") {
+            Backup-File $AgentsPath
+            Add-Content -LiteralPath $AgentsPath -Value (
+                "`r`n`r`n" + $AgentsContent
+            )
+            Write-Host "[OK] AGENTS.md complementado com backup preservado."
+        } else {
+            Write-Host "[SKIP] AGENTS.md já contém as instruções globais."
+        }
+    } else {
+        Set-Content -LiteralPath $AgentsPath -Value $AgentsContent -Encoding UTF8
+        Write-Host "[OK] AGENTS.md criado."
+    }
+}
+
+if ($ConfigureMcps) {
+    Ensure-Directory $CodexHome
+
+    if (Test-Path -LiteralPath $ConfigPath) {
+        Backup-File $ConfigPath
+        $config = Get-Content -LiteralPath $ConfigPath -Raw
+    } else {
+        $config = ""
+    }
+
+    if ($config -notmatch "(?m)^\[mcp_servers\.context7\]") {
+        $config += @"
+
+[mcp_servers.context7]
+url = "https://mcp.context7.com/mcp/oauth"
+"@
+    }
+
+    if ($config -notmatch "(?m)^\[mcp_servers\.chrome-devtools\]") {
+        $config += @"
+
+[mcp_servers.chrome-devtools]
+command = "cmd"
+args = ["/c", "npx", "-y", "chrome-devtools-mcp@latest", "--isolated", "--no-usage-statistics"]
+env = { SystemRoot = "%SystemRoot%", PROGRAMFILES = "%ProgramFiles%" }
+startup_timeout_sec = 60
+"@
+    }
+
+    Set-Content -LiteralPath $ConfigPath -Value $config.Trim() -Encoding UTF8
+    Write-Host "[OK] MCPs configurados em config.toml."
+}
+
+if ($ConfigureRtk) {
+    Ensure-Directory $CodexHome
+
+    if (-not (Test-Command rtk)) {
+        Write-Warning "RTK não encontrado. Instalação deve ser feita manualmente."
+    } else {
+        & rtk init --codex
+        Write-Host "[OK] Integração do RTK solicitada ao Codex."
+    }
+}
+
+if ($Validate) {
+    Write-Host "`n--- VALIDAÇÃO ---"
+
+    $skillResults = foreach ($skill in $Skills) {
+        $path = Join-Path $SkillsHome $skill.Name
+        [PSCustomObject]@{
+            Skill = $skill.Name
+            Status = if (Test-Path (Join-Path $path "SKILL.md")) {
+                "OK"
+            } else {
+                "AUSENTE"
+            }
+        }
+    }
+
+    $skillResults | Format-Table -AutoSize
+
+    [PSCustomObject]@{
+        AGENTS = if (Test-Path $AgentsPath) { "OK" } else { "AUSENTE" }
+        Config = if (Test-Path $ConfigPath) { "OK" } else { "AUSENTE" }
+        Hooks = if (Test-Path $HooksPath) { "OK" } else { "AUSENTE" }
+        Git = if (Test-Command git) { "OK" } else { "AUSENTE" }
+        Node = if (Test-Command node) { "OK" } else { "AUSENTE" }
+        Npx = if (Test-Command npx) { "OK" } else { "AUSENTE" }
+        Rtk = if (Test-Command rtk) { "OK" } else { "MANUAL"
+        }
+    } | Format-List
+}
+
+Write-Host "`nConcluído. Backups, quando necessários, foram salvos em: $BackupRoot"
